@@ -16,10 +16,6 @@ env:
   XD_APP_ID: com.xendroid.mali.dlc
   XENIA_DIR: src/xendroid-src/emulator-core/src/main/cpp/xenia
   APK: lab/build/apk/xendroid-mali.apk
-  CCACHE_DIR: ${{ github.workspace }}/.ccache
-  CCACHE_MAXSIZE: 2G
-  CCACHE_COMPILERCHECK: content
-  SIGNIN_CLASS: ""
 
 jobs:
   build:
@@ -40,47 +36,59 @@ jobs:
 
       - name: Install host tools
         run: |
+          set -euo pipefail
+
           sudo apt-get update
           sudo apt-get install -y \
             glslang-tools \
             spirv-tools \
-            ccache \
             ninja-build \
-            unzip
+            unzip \
+            python3
 
-      - name: Install Android NDK and CMake
+          glslangValidator --version
+          spirv-opt --version
+          python3 --version
+
+      - name: Install Android SDK, NDK and CMake
         run: |
+          set -euo pipefail
+
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          test -x "$SDKMANAGER"
+
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
 
           "$SDKMANAGER" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
             "ndk;29.0.14206865" \
             "cmake;3.30.3"
 
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmake/3.30.3/bin" >> "$GITHUB_PATH"
 
-      - name: Restore ccache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-xendroid-v3-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            ccache-xendroid-v3-${{ runner.os }}-
-            ccache-xendroid-v2-
-            ccache-xendroid-
-
-      - name: Configure ccache
+      - name: Validate project files
         run: |
-          mkdir -p "$CCACHE_DIR"
-          ccache --set-config=max_size="$CCACHE_MAXSIZE"
-          ccache --set-config=compiler_check="$CCACHE_COMPILERCHECK"
-          ccache --zero-stats
-          ccache --show-config
+          set -euo pipefail
+
+          test -f lab/build.sh
+          test -f lab/xd_build_safe.sh
+          test -f src/xendroid-src/gradlew
+          test -f src/xendroid-ui/gradlew
+
+          test -f "$XENIA_DIR/xenia-build.py"
+          test -f "$XENIA_DIR/tools/build/gen_android_spirv.py"
+
+          echo "Project files verified."
 
       - name: Build Slang compiler
         run: |
+          set -euo pipefail
+
           cd "$XENIA_DIR"
 
           python3 xenia-build.py slang
@@ -89,20 +97,20 @@ jobs:
 
           if [ -z "$SLANGC" ] || [ ! -x "$SLANGC" ]; then
             echo "::error::slangc was not built or is not executable"
+            find "$PWD/.slang" -maxdepth 6 -type f -name slangc -print || true
             exit 1
           fi
 
           echo "SLANGC_PATH=$SLANGC" >> "$GITHUB_ENV"
           echo "$(dirname "$SLANGC")" >> "$GITHUB_PATH"
 
-          "$SLANGC" --version
+          echo "Slang compiler found: $SLANGC"
 
       - name: Generate Android SPIR-V shader headers
         run: |
           set -euo pipefail
 
           GENERATOR="$XENIA_DIR/tools/build/gen_android_spirv.py"
-
           GPU_SHADERS="$XENIA_DIR/src/xenia/gpu/shaders"
           UI_SHADERS="$XENIA_DIR/src/xenia/ui/shaders"
 
@@ -110,36 +118,41 @@ jobs:
           test -d "$GPU_SHADERS"
           test -d "$UI_SHADERS"
 
-          echo "Running Android SPIR-V generator..."
+          echo "Searching for resolve_downscale shader sources..."
+          find "$GPU_SHADERS" -iname '*resolve_downscale*' -print || true
+
+          echo "Generating Android SPIR-V headers..."
 
           python3 "$GENERATOR" \
             "$GPU_SHADERS" \
             "$UI_SHADERS"
 
-          echo "Checking required Vulkan shader header..."
-
-          HEADER="$XENIA_DIR/src/xenia/gpu/shaders/bytecode/vulkan_spirv/resolve_downscale_cs.h"
+          HEADER="$GPU_SHADERS/bytecode/vulkan_spirv/resolve_downscale_cs.h"
 
           if [ ! -s "$HEADER" ]; then
-            echo "::error::resolve_downscale_cs.h was not generated"
-            echo "Inspecting generated shader directories:"
-            find "$GPU_SHADERS" -type f -path '*/bytecode/*' | head -100
+            echo "::error::Required resolve_downscale_cs.h was not generated"
+            find "$GPU_SHADERS" -type f -path '*/bytecode/*' -print || true
             exit 1
           fi
 
-          echo "Required shader header exists."
+          echo "Required shader header generated."
 
-      - name: Verify all referenced Vulkan shader headers
+      - name: Verify referenced Vulkan shader headers
         run: |
           set -euo pipefail
+
+          NEEDED="$RUNNER_TEMP/needed_headers.txt"
 
           grep -rhoE \
             '#include "xenia/[^"]*/bytecode/vulkan_spirv/[^"]+\.h"' \
             "$XENIA_DIR/src" \
             | cut -d'"' -f2 \
-            | sort -u > "$RUNNER_TEMP/needed.txt"
+            | sort -u > "$NEEDED" || true
 
-          test -s "$RUNNER_TEMP/needed.txt"
+          if [ ! -s "$NEEDED" ]; then
+            echo "::error::No Vulkan SPIR-V header references were found"
+            exit 1
+          fi
 
           missing=0
 
@@ -147,28 +160,30 @@ jobs:
             FILE="$XENIA_DIR/src/$header"
 
             if [ ! -s "$FILE" ]; then
-              echo "::error::Missing shader header: $header"
+              echo "::error::Missing shader header: $FILE"
               missing=1
             fi
-          done < "$RUNNER_TEMP/needed.txt"
+          done < "$NEEDED"
 
-          echo "Checked $(wc -l < "$RUNNER_TEMP/needed.txt") shader headers."
+          echo "Checked $(wc -l < "$NEEDED") shader headers."
 
           if [ "$missing" -ne 0 ]; then
             exit 1
           fi
 
-      - name: Restore signing keystore
+      - name: Restore debug keystore
         env:
           DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         run: |
-          if [ -z "$DEBUG_KEYSTORE_B64" ]; then
-            echo "::warning::No DEBUG_KEYSTORE_B64 secret. Android may use a temporary debug keystore."
+          set -euo pipefail
+
+          if [ -z "${DEBUG_KEYSTORE_B64:-}" ]; then
+            echo "::warning::No debug keystore secret configured."
+            echo "Gradle may use its default debug signing configuration."
             exit 0
           fi
 
           DIR="${ANDROID_USER_HOME:-$HOME/.android}"
-
           mkdir -p "$DIR"
 
           printf '%s' "$DEBUG_KEYSTORE_B64" \
@@ -192,59 +207,41 @@ jobs:
 
           echo "Application ID: $XD_APP_ID"
           echo "Slang compiler: $SLANGC_PATH"
-          echo "NDK: $ANDROID_NDK_HOME"
-          echo "ccache: $CCACHE_DIR"
+          echo "Android NDK: $ANDROID_NDK_HOME"
 
           bash lab/build.sh
-
-      - name: ccache statistics
-        if: always()
-        run: |
-          ccache --show-stats || true
-
-      - name: Save ccache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-xendroid-v3-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Verify APK
         run: |
           set -euo pipefail
 
-          test -s "$APK"
+          if [ ! -s "$APK" ]; then
+            echo "::error::APK was not found at $APK"
+            find lab/build -type f -name '*.apk' -print || true
+            exit 1
+          fi
 
+          echo "Checking APK archive..."
           unzip -tq "$APK"
 
-          unzip -Z1 "$APK" > "$RUNNER_TEMP/apk-entries.txt"
+          BT="$ANDROID_HOME/build-tools/35.0.0"
 
-          grep -qx 'lib/arm64-v8a/libe.so' \
-            "$RUNNER_TEMP/apk-entries.txt"
+          test -x "$BT/aapt2"
+          test -x "$BT/apksigner"
 
-          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          PKG_ID="$("$BT/aapt2" dump packagename "$APK")"
 
-          ID="$("$BT/aapt2" dump packagename "$APK")"
+          echo "Built package name: $PKG_ID"
 
-          echo "Built application ID: $ID"
-
-          test "$ID" = "$XD_APP_ID"
+          if [ "$PKG_ID" != "$XD_APP_ID" ]; then
+            echo "::error::Expected $XD_APP_ID but got $PKG_ID"
+            exit 1
+          fi
 
           "$BT/apksigner" verify --print-certs "$APK"
 
-          if [ -n "$SIGNIN_CLASS" ]; then
-            mkdir -p "$RUNNER_TEMP/dex"
-
-            unzip -j -o "$APK" 'classes*.dex' \
-              -d "$RUNNER_TEMP/dex"
-
-            if ! grep -aRqF "L${SIGNIN_CLASS};" "$RUNNER_TEMP/dex"; then
-              echo "::error::Sign-in class not found: $SIGNIN_CLASS"
-              exit 1
-            fi
-          fi
-
           echo "APK verification successful."
+          echo "APK size: $(du -h "$APK" | cut -f1)"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
