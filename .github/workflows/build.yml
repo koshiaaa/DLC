@@ -125,6 +125,35 @@ jobs:
           UI="$XENIA_DIR/src/xenia/ui/shaders"
           GENERATOR="$XENIA_DIR/tools/build/gen_android_spirv.py"
 
+          # resolve_downscale uses guest_byte_buffer_* macros supplied by
+          # shared_memory_segmented.xesli. Include it before compiling Slang.
+          python3 - "$GPU/resolve_downscale.cs.slang" <<'PY'
+          from pathlib import Path
+          import sys
+
+          shader = Path(sys.argv[1])
+          source = shader.read_text()
+          base_include = '#include "../../ui/shaders/xesl.xesli"'
+          guest_include = '#include "shared_memory_segmented.xesli"'
+
+          if guest_include not in source:
+              if base_include not in source:
+                  raise SystemExit(
+                      f"Cannot patch {shader}: expected xesl include was not found"
+                  )
+
+              source = source.replace(
+                  base_include,
+                  base_include + "\n" + guest_include,
+                  1
+              )
+
+              shader.write_text(source)
+              print(f"Added guest-buffer macro include to {shader}")
+          else:
+              print(f"Guest-buffer macro include already present in {shader}")
+          PY
+
           test -f "$GENERATOR"
           test -d "$GPU"
           test -d "$UI"
