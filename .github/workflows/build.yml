@@ -48,7 +48,8 @@ jobs:
           SLANGC_PATH=$(find "$PWD" -name slangc -type f | head -n 1)
           export SLANGC_PATH
           export PATH="$(dirname "$SLANGC_PATH"):$PATH"
-          echo "Using SLANGC_PATH=$SLANGC_PATH"
+          VULKAN_CMAKE="src/xendroid-src/emulator-core/src/main/cpp/xenia/src/xenia/gpu/vulkan/CMakeLists.txt"
+          grep -q "xenia-shader-cc" "$VULKAN_CMAKE" || echo -e "\nif(TARGET xenia-shader-cc)\n  add_dependencies(xenia-gpu-vulkan xenia-shader-cc)\nendif()" >> "$VULKAN_CMAKE"
           XD_APP_ID=com.xendroid.mali.dlc bash lab/build.sh
 
       - name: Upload APK
