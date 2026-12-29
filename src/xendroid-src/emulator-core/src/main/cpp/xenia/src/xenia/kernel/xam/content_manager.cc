@@ -58,22 +58,40 @@ ContentPackage::~ContentPackage() {
 
 void ContentPackage::LoadPackageLicenseMask(
     const std::filesystem::path header_path) {
-  if (!std::filesystem::exists(header_path)) {
+  auto header = vfs::XContentContainerDevice::ReadContainerHeader(header_path);
+
+  if (header && header->content_header.is_magic_valid()) {
+    uint32_t final_license = 0;
+
+    for (uint8_t i = 0; i < vfs::license_count; i++) {
+      final_license |= header->content_header.licenses[i].license_bits;
+    }
+
+    license_ = final_license;
+    return;
+  }
+
+  std::error_code ec;
+  if (!std::filesystem::exists(header_path, ec) || ec) {
     return;
   }
 
   auto file = xe::filesystem::OpenFile(header_path, "rb");
-  auto file_size = std::filesystem::file_size(header_path);
-  if (file_size < sizeof(XCONTENT_AGGREGATE_DATA) + sizeof(license_)) {
+  if (!file) {
+    return;
+  }
+
+  auto file_size = std::filesystem::file_size(header_path, ec);
+  if (ec || file_size <
+      sizeof(XCONTENT_AGGREGATE_DATA) + sizeof(license_)) {
     fclose(file);
     return;
   }
 
   fseek(file, sizeof(XCONTENT_AGGREGATE_DATA), SEEK_SET);
-  size_t result = fread(&license_, 1, sizeof(license_), file);
+  fread(&license_, 1, sizeof(license_), file);
   fclose(file);
 }
-
 ContentManager::ContentManager(KernelState* kernel_state,
                                const std::filesystem::path& root_path)
     : kernel_state_(kernel_state), root_path_(root_path) {}
