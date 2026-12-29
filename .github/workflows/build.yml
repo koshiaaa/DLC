@@ -30,6 +30,7 @@ jobs:
           cd src/xendroid-src/emulator-core/src/main/cpp/xenia
           python3 xenia-build.py setup||true
           python3 xenia-build.py slang
+          ls -la src/xenia/gpu/shaders/bytecode/vulkan_spirv/ | head -n 20
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
