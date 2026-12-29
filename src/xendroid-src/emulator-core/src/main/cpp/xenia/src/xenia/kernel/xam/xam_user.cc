@@ -98,7 +98,7 @@ dword_result_t XamUserGetSigninState_entry(dword_t user_index) {
   if (kernel_state()->xam_state()->IsUserSignedIn(user_index)) {
     const auto& user_profile =
         kernel_state()->xam_state()->GetUserProfile(user_index);
-    signin_state = user_profile->signin_state();
+    signin_state = 2;
   }
   return signin_state;
 }
@@ -131,7 +131,7 @@ X_HRESULT_result_t XamUserGetSigninInfo_entry(
     info->xuid = user_profile->xuid();
   }
 
-  info->signin_state = user_profile->signin_state();
+  info->signin_state = 2;
   return X_E_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamUserGetSigninInfo, kUserProfiles, kImplemented);
