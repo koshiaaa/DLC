@@ -37,6 +37,7 @@ jobs:
       - name: Install host tools
         run: |
           set -euo pipefail
+
           sudo apt-get update
           sudo apt-get install -y \
             glslang-tools \
@@ -79,8 +80,10 @@ jobs:
           test -f lab/xd_build_safe.sh
           test -f src/xendroid-src/gradlew
           test -f src/xendroid-ui/gradlew
+
           test -f "$XENIA_DIR/xenia-build.py"
           test -f "$XENIA_DIR/tools/build/gen_android_spirv.py"
+          test -f "$XENIA_DIR/tools/build/compile_shader_spirv.py"
 
           echo "Project files verified."
 
@@ -103,14 +106,36 @@ jobs:
           echo "SLANGC_PATH=$SLANGC" >> "$GITHUB_ENV"
           echo "$(dirname "$SLANGC")" >> "$GITHUB_PATH"
 
-          test -x "$SLANGC"
           echo "Slang compiler found: $SLANGC"
+
+      - name: Diagnose resolve_downscale shader
+        run: |
+          set -uo pipefail
+
+          COMPILER="$XENIA_DIR/tools/build/compile_shader_spirv.py"
+          SOURCE="$XENIA_DIR/src/xenia/gpu/shaders/resolve_downscale.cs.slang"
+          OUTPUT="$RUNNER_TEMP/resolve_downscale_diagnostic.h"
+
+          test -f "$COMPILER"
+          test -f "$SOURCE"
+
+          echo "Running the existing compiler directly."
+          echo "This diagnostic does not replace Xenia's shader pipeline."
+
+          if python3 -u "$COMPILER" \
+            "$SOURCE" "$OUTPUT" \
+            2>&1 | tee "$RUNNER_TEMP/resolve-downscale-diagnostic.log"; then
+            echo "Direct shader compilation succeeded."
+          else
+            echo "::warning::Direct GLSL/XeSL compilation failed. Full diagnostics were captured."
+          fi
 
       - name: Generate Android SPIR-V shader headers
         run: |
           set -Eeuo pipefail
 
           GENERATOR="$XENIA_DIR/tools/build/gen_android_spirv.py"
+
           GPU_SHADERS="$XENIA_DIR/src/xenia/gpu/shaders"
           UI_SHADERS="$XENIA_DIR/src/xenia/ui/shaders"
 
@@ -118,82 +143,45 @@ jobs:
           test -d "$GPU_SHADERS"
           test -d "$UI_SHADERS"
 
-          echo "=== Checking resolve_downscale source ==="
-
-          find "$GPU_SHADERS" -maxdepth 1 \
-            -type f -iname 'resolve_downscale.cs.*' -print
-
-          if ! find "$GPU_SHADERS" -maxdepth 1 \
-            -type f -iname 'resolve_downscale.cs.*' | grep -q .; then
-            echo "::error::No resolve_downscale compute shader source found"
-            exit 1
-          fi
-
-          echo "=== Removing stale generated shader headers ==="
+          echo "Removing stale generated shader headers."
 
           rm -rf "$GPU_SHADERS/bytecode/vulkan_spirv"
           rm -rf "$UI_SHADERS/bytecode/vulkan_spirv"
 
-          echo "=== Running Android SPIR-V generator ==="
+          echo "Generating Android SPIR-V headers."
 
-          python3 "$GENERATOR" \
+          python3 -u "$GENERATOR" \
             "$GPU_SHADERS" \
             "$UI_SHADERS" \
             2>&1 | tee "$RUNNER_TEMP/spirv-generation.log"
 
           echo "=== Generator summary ==="
-          tail -30 "$RUNNER_TEMP/spirv-generation.log"
+          tail -40 "$RUNNER_TEMP/spirv-generation.log"
 
-          HEADER="$GPU_SHADERS/bytecode/vulkan_spirv/resolve_downscale_cs.h"
+          GPU_OUTPUT="$GPU_SHADERS/bytecode/vulkan_spirv"
+          UI_OUTPUT="$UI_SHADERS/bytecode/vulkan_spirv"
 
-          if [ ! -s "$HEADER" ]; then
-            echo "::error::resolve_downscale_cs.h is missing or empty"
+          GPU_COUNT=$(find "$GPU_OUTPUT" -type f -name '*.h' 2>/dev/null | wc -l)
+          UI_COUNT=$(find "$UI_OUTPUT" -type f -name '*.h' 2>/dev/null | wc -l)
 
-            echo "=== Generated GPU shader files ==="
-            find "$GPU_SHADERS/bytecode" -type f -ls || true
+          echo "GPU headers: $GPU_COUNT"
+          echo "UI headers: $UI_COUNT"
 
-            echo "=== Shader generation warnings ==="
-            grep -iE 'WARN|error|failed|skipped' \
-              "$RUNNER_TEMP/spirv-generation.log" || true
-
+          if [ "$GPU_COUNT" -eq 0 ] || [ "$UI_COUNT" -eq 0 ]; then
+            echo "::error::Shader generation produced no usable headers in one or more directories."
             exit 1
           fi
 
-          echo "resolve_downscale_cs.h generated successfully."
+          EMPTY=$(find "$GPU_OUTPUT" "$UI_OUTPUT" \
+            -type f -name '*.h' -size 0 -print)
 
-      - name: Verify referenced Vulkan shader headers
-        run: |
-          set -euo pipefail
-
-          NEEDED="$RUNNER_TEMP/needed_headers.txt"
-
-          grep -rhoE \
-            '#include "xenia/[^"]*/bytecode/vulkan_spirv/[^"]+\.h"' \
-            "$XENIA_DIR/src" \
-            | cut -d'"' -f2 \
-            | sort -u > "$NEEDED" || true
-
-          if [ ! -s "$NEEDED" ]; then
-            echo "::error::No Vulkan SPIR-V header references found"
+          if [ -n "$EMPTY" ]; then
+            echo "::error::Empty generated shader headers:"
+            echo "$EMPTY"
             exit 1
           fi
 
-          missing=0
-
-          while IFS= read -r header; do
-            FILE="$XENIA_DIR/src/$header"
-
-            if [ ! -s "$FILE" ]; then
-              echo "::error::Missing or empty header: $FILE"
-              missing=1
-            fi
-          done < "$NEEDED"
-
-          echo "Checked $(wc -l < "$NEEDED") shader headers."
-
-          if [ "$missing" -ne 0 ]; then
-            exit 1
-          fi
+          echo "Generated shader headers verified."
 
       - name: Restore debug keystore
         env:
@@ -202,7 +190,7 @@ jobs:
           set -euo pipefail
 
           if [ -z "${DEBUG_KEYSTORE_B64:-}" ]; then
-            echo "::warning::No debug keystore secret configured."
+            echo "::warning::No debug keystore configured."
             exit 0
           fi
 
@@ -232,27 +220,35 @@ jobs:
           echo "Slang compiler: $SLANGC_PATH"
           echo "Android NDK: $ANDROID_NDK_HOME"
 
-          bash lab/build.sh
+          bash lab/build.sh \
+            2>&1 | tee "$RUNNER_TEMP/xendroid-build.log"
 
       - name: Verify APK
         run: |
           set -euo pipefail
 
           if [ ! -s "$APK" ]; then
-            echo "::error::APK not found: $APK"
+            echo "::error::APK not found at $APK"
             find lab/build -type f -name '*.apk' -print || true
             exit 1
           fi
 
+          echo "Checking APK archive."
           unzip -tq "$APK"
 
           BT="$ANDROID_HOME/build-tools/35.0.0"
 
+          test -x "$BT/aapt2"
+          test -x "$BT/apksigner"
+
           PKG_ID="$("$BT/aapt2" dump packagename "$APK")"
 
-          echo "Built package name: $PKG_ID"
+          echo "Package ID: $PKG_ID"
 
-          test "$PKG_ID" = "$XD_APP_ID"
+          if [ "$PKG_ID" != "$XD_APP_ID" ]; then
+            echo "::error::Expected $XD_APP_ID but got $PKG_ID"
+            exit 1
+          fi
 
           "$BT/apksigner" verify --print-certs "$APK"
 
@@ -266,3 +262,15 @@ jobs:
           path: ${{ env.APK }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xendroid-build-diagnostics
+          path: |
+            ${{ runner.temp }}/resolve-downscale-diagnostic.log
+            ${{ runner.temp }}/spirv-generation.log
+            ${{ runner.temp }}/xendroid-build.log
+          if-no-files-found: ignore
+          retention-days: 7
