@@ -44,12 +44,32 @@ jobs:
             spirv-tools \
             ninja-build \
             unzip \
-            python3
+            python3 \
+            ccache
 
           glslangValidator --version
           spirv-opt --version
           spirv-dis --version
           python3 --version
+          ccache --version
+
+      - name: Configure ccache
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$HOME/.ccache"
+
+          ccache --set-config=max_size=2G
+          ccache --set-config=compression=true
+          ccache -z
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: xendroid-ccache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            xendroid-ccache-${{ runner.os }}-
 
       - name: Install Android SDK, NDK and CMake
         run: |
@@ -119,15 +139,14 @@ jobs:
           test -f "$COMPILER"
           test -f "$SOURCE"
 
-          echo "Running the existing compiler directly."
-          echo "This diagnostic does not replace Xenia's shader pipeline."
+          echo "Running existing shader compiler."
 
           if python3 -u "$COMPILER" \
             "$SOURCE" "$OUTPUT" \
             2>&1 | tee "$RUNNER_TEMP/resolve-downscale-diagnostic.log"; then
             echo "Direct shader compilation succeeded."
           else
-            echo "::warning::Direct GLSL/XeSL compilation failed. Full diagnostics were captured."
+            echo "::warning::Diagnostic compilation failed. Full log captured."
           fi
 
       - name: Generate Android SPIR-V shader headers
@@ -143,20 +162,15 @@ jobs:
           test -d "$GPU_SHADERS"
           test -d "$UI_SHADERS"
 
-          echo "Removing stale generated shader headers."
-
           rm -rf "$GPU_SHADERS/bytecode/vulkan_spirv"
           rm -rf "$UI_SHADERS/bytecode/vulkan_spirv"
 
-          echo "Generating Android SPIR-V headers."
+          echo "Generating Android SPIR-V shader headers."
 
           python3 -u "$GENERATOR" \
             "$GPU_SHADERS" \
             "$UI_SHADERS" \
             2>&1 | tee "$RUNNER_TEMP/spirv-generation.log"
-
-          echo "=== Generator summary ==="
-          tail -40 "$RUNNER_TEMP/spirv-generation.log"
 
           GPU_OUTPUT="$GPU_SHADERS/bytecode/vulkan_spirv"
           UI_OUTPUT="$UI_SHADERS/bytecode/vulkan_spirv"
@@ -168,7 +182,7 @@ jobs:
           echo "UI headers: $UI_COUNT"
 
           if [ "$GPU_COUNT" -eq 0 ] || [ "$UI_COUNT" -eq 0 ]; then
-            echo "::error::Shader generation produced no usable headers in one or more directories."
+            echo "::error::Shader generation produced no usable headers."
             exit 1
           fi
 
@@ -181,7 +195,7 @@ jobs:
             exit 1
           fi
 
-          echo "Generated shader headers verified."
+          echo "Shader headers verified."
 
       - name: Restore debug keystore
         env:
@@ -216,12 +230,20 @@ jobs:
           export SLANGC_PATH
           export PATH="$(dirname "$SLANGC_PATH"):$PATH"
 
+          export CCACHE_DIR="$HOME/.ccache"
+
           echo "Application ID: $XD_APP_ID"
           echo "Slang compiler: $SLANGC_PATH"
           echo "Android NDK: $ANDROID_NDK_HOME"
+          echo "ccache: $(ccache --version | head -1)"
 
           bash lab/build.sh \
             2>&1 | tee "$RUNNER_TEMP/xendroid-build.log"
+
+      - name: Show ccache statistics
+        if: always()
+        run: |
+          ccache -s || true
 
       - name: Verify APK
         run: |
@@ -233,7 +255,6 @@ jobs:
             exit 1
           fi
 
-          echo "Checking APK archive."
           unzip -tq "$APK"
 
           BT="$ANDROID_HOME/build-tools/35.0.0"
@@ -246,7 +267,7 @@ jobs:
           echo "Package ID: $PKG_ID"
 
           if [ "$PKG_ID" != "$XD_APP_ID" ]; then
-            echo "::error::Expected $XD_APP_ID but got $PKG_ID"
+            echo "::error::Incorrect package ID"
             exit 1
           fi
 
