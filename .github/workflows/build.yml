@@ -1,7 +1,9 @@
-name: Build XenDroid Mali APK
+name: Build XenDroid Mali DLC APK
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ main ]
 
 jobs:
   build:
@@ -44,12 +46,11 @@ jobs:
 
       - name: Build APK
         run: |
-          chmod +x lab/build.sh lab/xd_build_safe.sh src/xendroid-ui/tools/ui_build.sh || true
+          chmod +x lab/build.sh lab/xd_build_safe.sh src/xendroid-src/gradlew src/xendroid-ui/gradlew src/xendroid-ui/tools/ui_build.sh || true
           SLANGC_PATH=$(find "$PWD" -name slangc -type f | head -n 1)
           export SLANGC_PATH
           export PATH="$(dirname "$SLANGC_PATH"):$PATH"
-          VULKAN_CMAKE="src/xendroid-src/emulator-core/src/main/cpp/xenia/src/xenia/gpu/vulkan/CMakeLists.txt"
-          grep -q "xenia-shader-cc" "$VULKAN_CMAKE" || echo -e "\nif(TARGET xenia-shader-cc)\n  add_dependencies(xenia-gpu-vulkan xenia-shader-cc)\nendif()" >> "$VULKAN_CMAKE"
+          printf '\nadd_dependencies(xenia-gpu-vulkan xenia-shader-cc)\n' >> src/xendroid-src/emulator-core/src/main/cpp/xenia/CMakeLists.txt
           XD_APP_ID=com.xendroid.mali.dlc bash lab/build.sh
 
       - name: Upload APK
