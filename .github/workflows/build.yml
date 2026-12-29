@@ -12,6 +12,11 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Install Shader Toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y glslang-tools spirv-tools ccache
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
