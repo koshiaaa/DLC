@@ -105,7 +105,7 @@ class UserProfile {
   uint64_t xuid() const { return xuid_; }
   std::string name() const { return account_info_.GetGamertagString(); }
   uint32_t signin_state() const {
-    return static_cast<uint32_t>(SignInState::SignedInLocally);
+    return static_cast<uint32_t>(SignInState::SignedInToLive);
   };
   uint32_t type() const { return 1 | 2; /* local | online profile? */ }
 
@@ -130,7 +130,7 @@ class UserProfile {
   bool IsParentalControlled() const {
     return account_info_.IsParentalControlled();
   };
-  bool IsLiveEnabled() const { return account_info_.IsLiveEnabled(); }
+  bool IsLiveEnabled() const { return true ; }
 
   void ClearProfileIcon(XTileType icon_type) {
     profile_images_.erase(icon_type);
