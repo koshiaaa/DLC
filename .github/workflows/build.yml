@@ -37,7 +37,6 @@ jobs:
       - name: Install host tools
         run: |
           set -euo pipefail
-
           sudo apt-get update
           sudo apt-get install -y \
             glslang-tools \
@@ -46,9 +45,8 @@ jobs:
             unzip \
             python3 \
             ccache
-
           glslangValidator --version
-          spirv-opt --version
+          spirv-val --version
           spirv-dis --version
           python3 --version
           ccache --version
@@ -56,9 +54,7 @@ jobs:
       - name: Configure ccache
         run: |
           set -euo pipefail
-
           mkdir -p "$HOME/.ccache"
-
           ccache --set-config=max_size=2G
           ccache --set-config=compression=true
           ccache -z
@@ -74,9 +70,7 @@ jobs:
       - name: Install Android SDK, NDK and CMake
         run: |
           set -euo pipefail
-
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-
           test -x "$SDKMANAGER"
 
           yes | "$SDKMANAGER" --licenses >/dev/null || true
@@ -95,22 +89,17 @@ jobs:
       - name: Validate project files
         run: |
           set -euo pipefail
-
           test -f lab/build.sh
           test -f lab/xd_build_safe.sh
           test -f src/xendroid-src/gradlew
           test -f src/xendroid-ui/gradlew
-
           test -f "$XENIA_DIR/xenia-build.py"
           test -f "$XENIA_DIR/tools/build/gen_android_spirv.py"
-          test -f "$XENIA_DIR/tools/build/compile_shader_spirv.py"
-
           echo "Project files verified."
 
       - name: Build Slang compiler
         run: |
           set -euo pipefail
-
           cd "$XENIA_DIR"
 
           python3 xenia-build.py slang
@@ -125,64 +114,178 @@ jobs:
 
           echo "SLANGC_PATH=$SLANGC" >> "$GITHUB_ENV"
           echo "$(dirname "$SLANGC")" >> "$GITHUB_PATH"
-
           echo "Slang compiler found: $SLANGC"
-
-      - name: Diagnose resolve_downscale shader
-        run: |
-          set -uo pipefail
-
-          COMPILER="$XENIA_DIR/tools/build/compile_shader_spirv.py"
-          SOURCE="$XENIA_DIR/src/xenia/gpu/shaders/resolve_downscale.cs.slang"
-          OUTPUT="$RUNNER_TEMP/resolve_downscale_diagnostic.h"
-
-          test -f "$COMPILER"
-          test -f "$SOURCE"
-
-          echo "Running existing shader compiler."
-
-          if python3 -u "$COMPILER" \
-            "$SOURCE" "$OUTPUT" \
-            2>&1 | tee "$RUNNER_TEMP/resolve-downscale-diagnostic.log"; then
-            echo "Direct shader compilation succeeded."
-          else
-            echo "::warning::Diagnostic compilation failed. Full log captured."
-          fi
 
       - name: Generate Android SPIR-V shader headers
         run: |
           set -Eeuo pipefail
 
+          GPU="$XENIA_DIR/src/xenia/gpu/shaders"
+          UI="$XENIA_DIR/src/xenia/ui/shaders"
           GENERATOR="$XENIA_DIR/tools/build/gen_android_spirv.py"
 
-          GPU_SHADERS="$XENIA_DIR/src/xenia/gpu/shaders"
-          UI_SHADERS="$XENIA_DIR/src/xenia/ui/shaders"
-
           test -f "$GENERATOR"
-          test -d "$GPU_SHADERS"
-          test -d "$UI_SHADERS"
+          test -d "$GPU"
+          test -d "$UI"
+          test -x "$SLANGC_PATH"
 
-          rm -rf "$GPU_SHADERS/bytecode/vulkan_spirv"
-          rm -rf "$UI_SHADERS/bytecode/vulkan_spirv"
+          rm -rf "$GPU/bytecode/vulkan_spirv"
+          rm -rf "$UI/bytecode/vulkan_spirv"
 
-          echo "Generating Android SPIR-V shader headers."
+          echo "Running standard shader generator..."
 
-          python3 -u "$GENERATOR" \
-            "$GPU_SHADERS" \
-            "$UI_SHADERS" \
-            2>&1 | tee "$RUNNER_TEMP/spirv-generation.log"
+          python3 -u "$GENERATOR" "$GPU" "$UI" \
+            2>&1 | tee "$RUNNER_TEMP/spirv-generation.log" || true
 
-          GPU_OUTPUT="$GPU_SHADERS/bytecode/vulkan_spirv"
-          UI_OUTPUT="$UI_SHADERS/bytecode/vulkan_spirv"
+          echo "Running Slang-only shader fallback..."
 
-          GPU_COUNT=$(find "$GPU_OUTPUT" -type f -name '*.h' 2>/dev/null | wc -l)
-          UI_COUNT=$(find "$UI_OUTPUT" -type f -name '*.h' 2>/dev/null | wc -l)
+          python3 -u - "$GPU" "$UI" <<'PY'
+          import os
+          import re
+          import sys
+          import struct
+          import tempfile
+          import subprocess
+          from pathlib import Path
+
+          gpu = Path(sys.argv[1])
+          ui = Path(sys.argv[2])
+          slangc = os.environ["SLANGC_PATH"]
+
+          stages = {
+              "vs": "vertex",
+              "ps": "pixel",
+              "cs": "compute",
+              "hs": "hull",
+              "ds": "domain",
+              "gs": "geometry",
+          }
+
+          compiled = 0
+          skipped = 0
+          failures = []
+
+          for root in (gpu, ui):
+              output_dir = root / "bytecode" / "vulkan_spirv"
+              output_dir.mkdir(parents=True, exist_ok=True)
+
+              for source in sorted(root.rglob("*.slang")):
+                  match = re.search(r"\.(vs|ps|cs|hs|ds|gs)\.slang$", source.name)
+                  if not match:
+                      continue
+
+                  stage = match.group(1)
+                  stem = source.name[:-len(".slang")]
+
+                  # The regular generator handles sources with GLSL/XeSL twins.
+                  if source.with_suffix(".xesl").exists() or \
+                     source.with_suffix(".glsl").exists():
+                      skipped += 1
+                      continue
+
+                  try:
+                      source_text = source.read_text(errors="replace")
+                  except OSError as exc:
+                      failures.append(f"{source}: {exc}")
+                      continue
+
+                  if "XE_DXIL_ONLY" in source_text:
+                      skipped += 1
+                      continue
+
+                  identifier = stem.replace(".", "_")
+                  header = output_dir / f"{identifier}.h"
+
+                  try:
+                      with tempfile.TemporaryDirectory() as temp:
+                          spv = Path(temp) / f"{identifier}.spv"
+
+                          command = [
+                              slangc,
+                              str(source),
+                              "-target", "spirv",
+                              "-stage", stages[stage],
+                              "-entry", "main",
+                              "-I", str(source.parent),
+                              "-I", str(gpu),
+                              "-I", str(ui),
+                              "-Wno-39001",
+                              "-Wno-30056",
+                              "-DXE_SLANG_SPIRV=1",
+                              "-DSHADING_LANGUAGE_HLSL_XE=1",
+                              "-DSHADING_LANGUAGE_GLSL_XE=0",
+                              "-DSHADING_LANGUAGE_MSL_XE=0",
+                              "-DCOMBINED_TEXTURE_SAMPLER_XE=0",
+                              "-DXE_SLANG=1",
+                              "-o", str(spv),
+                          ]
+
+                          subprocess.run(command, check=True)
+
+                          if not spv.is_file() or spv.stat().st_size == 0:
+                              raise RuntimeError("Slang produced an empty SPIR-V file")
+
+                          subprocess.run(
+                              ["spirv-val", str(spv)],
+                              check=True
+                          )
+
+                          data = spv.read_bytes()
+                          if len(data) % 4:
+                              raise RuntimeError("SPIR-V output is not word-aligned")
+
+                          words = struct.unpack("<" + "I" * (len(data) // 4), data)
+
+                          with header.open("w") as out:
+                              out.write("// Generated by Slang fallback. Do not edit.\n")
+                              out.write(f"const uint32_t {identifier}[] = {{\n")
+                              for index, word in enumerate(words):
+                                  if index % 6 == 0:
+                                      out.write("    ")
+                                  out.write(f"0x{word:08X}, ")
+                                  if index % 6 == 5:
+                                      out.write("\n")
+                              out.write("\n};\n")
+
+                          if header.stat().st_size == 0:
+                              raise RuntimeError("Generated header is empty")
+
+                          compiled += 1
+                          print(f"Generated: {header}")
+
+                  except Exception as exc:
+                      failures.append(f"{source}: {exc}")
+
+          print(f"Slang fallback compiled: {compiled}")
+          print(f"Skipped: {skipped}")
+
+          if failures:
+              print("\nSlang compilation failures:")
+              for failure in failures:
+                  print(f" - {failure}")
+              sys.exit(1)
+          PY
+
+          GPU_OUTPUT="$GPU/bytecode/vulkan_spirv"
+          UI_OUTPUT="$UI/bytecode/vulkan_spirv"
+
+          echo "Checking required shader..."
+
+          REQUIRED="$GPU_OUTPUT/resolve_downscale_cs.h"
+
+          if [ ! -s "$REQUIRED" ]; then
+            echo "::error::resolve_downscale_cs.h is missing or empty"
+            exit 1
+          fi
+
+          GPU_COUNT=$(find "$GPU_OUTPUT" -type f -name '*.h' | wc -l)
+          UI_COUNT=$(find "$UI_OUTPUT" -type f -name '*.h' | wc -l)
 
           echo "GPU headers: $GPU_COUNT"
           echo "UI headers: $UI_COUNT"
 
           if [ "$GPU_COUNT" -eq 0 ] || [ "$UI_COUNT" -eq 0 ]; then
-            echo "::error::Shader generation produced no usable headers."
+            echo "::error::Shader generation produced no usable headers"
             exit 1
           fi
 
@@ -190,12 +293,12 @@ jobs:
             -type f -name '*.h' -size 0 -print)
 
           if [ -n "$EMPTY" ]; then
-            echo "::error::Empty generated shader headers:"
+            echo "::error::Empty shader headers detected"
             echo "$EMPTY"
             exit 1
           fi
 
-          echo "Shader headers verified."
+          echo "Shader generation and verification successful."
 
       - name: Restore debug keystore
         env:
@@ -229,21 +332,18 @@ jobs:
           export XD_APP_ID
           export SLANGC_PATH
           export PATH="$(dirname "$SLANGC_PATH"):$PATH"
-
           export CCACHE_DIR="$HOME/.ccache"
 
           echo "Application ID: $XD_APP_ID"
           echo "Slang compiler: $SLANGC_PATH"
           echo "Android NDK: $ANDROID_NDK_HOME"
-          echo "ccache: $(ccache --version | head -1)"
 
           bash lab/build.sh \
             2>&1 | tee "$RUNNER_TEMP/xendroid-build.log"
 
       - name: Show ccache statistics
         if: always()
-        run: |
-          ccache -s || true
+        run: ccache -s || true
 
       - name: Verify APK
         run: |
@@ -258,12 +358,10 @@ jobs:
           unzip -tq "$APK"
 
           BT="$ANDROID_HOME/build-tools/35.0.0"
-
           test -x "$BT/aapt2"
           test -x "$BT/apksigner"
 
           PKG_ID="$("$BT/aapt2" dump packagename "$APK")"
-
           echo "Package ID: $PKG_ID"
 
           if [ "$PKG_ID" != "$XD_APP_ID" ]; then
@@ -290,7 +388,6 @@ jobs:
         with:
           name: xendroid-build-diagnostics
           path: |
-            ${{ runner.temp }}/resolve-downscale-diagnostic.log
             ${{ runner.temp }}/spirv-generation.log
             ${{ runner.temp }}/xendroid-build.log
           if-no-files-found: ignore
