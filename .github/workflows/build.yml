@@ -15,7 +15,20 @@ jobs:
       - name: Install Shader Toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y glslang-tools spirv-tools ccache
+          sudo apt-get install -y glslang-tools spirv-tools ccache python3
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-xendroid-${{ github.sha }}
+          restore-keys: |
+            ccache-xendroid-
+
+      - name: Generate Xenia Shaders
+        run: |
+          cd src/xendroid-src/emulator-core/src/main/cpp/xenia
+          python3 xenia-build.py genshaders
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
