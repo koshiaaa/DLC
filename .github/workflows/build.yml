@@ -28,6 +28,7 @@ jobs:
       - name: Generate Xenia Shaders
         run: |
           cd src/xendroid-src/emulator-core/src/main/cpp/xenia
+          python3 xenia-build.py setup
           python3 xenia-build.py slang
 
       - name: Set up JDK 21
