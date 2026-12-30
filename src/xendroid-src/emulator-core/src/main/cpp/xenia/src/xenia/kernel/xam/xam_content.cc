@@ -472,7 +472,7 @@ dword_result_t XamContentCreateEx_entry(
 XELOGI("DLC AUDIT: CreateEx raw_first_byte={:02X}, filename='{}', type={:08X}",
        static_cast<uint8_t>(audit_data.file_name_raw[0]),
        audit_data.file_name(),
-       static_cast<uint32_t>(audit_data.content_type));
+       static_cast<uint32_t>(audit_data.content_type.get()));
   if (!ValidFileName(*content_data_ptr.as<XCONTENT_DATA*>())) {
     return X_ERROR_INVALID_PARAMETER;
   }
@@ -502,7 +502,7 @@ dword_result_t XamContentCreateInternal_entry(
   XELOGI("DLC AUDIT: CreateInternal raw_first_byte={:02X}, filename='{}', type={:08X}",
          static_cast<uint8_t>(audit_data.file_name_raw[0]),
          audit_data.file_name(),
-         static_cast<uint32_t>(audit_data.content_type));
+         static_cast<uint32_t>(audit_data.content_type.get()));
   if (!ValidFileName(*content_data_ptr.as<XCONTENT_AGGREGATE_DATA*>())) {
     return X_ERROR_INVALID_PARAMETER;
   }
