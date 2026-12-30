@@ -79,19 +79,41 @@ HostPathEntry* HostPathEntry::Create(Device* device, Entry* parent,
   return entry;
 }
 
+
 X_STATUS HostPathEntry::Open(uint32_t desired_access, File** out_file) {
+  const auto filename = xe::path_to_utf8(host_path_.filename());
+  const bool is_dlc_archive =
+      xe::utf8::equal_case(filename, "dlc_main.big");
+
+  if (is_dlc_archive) {
+    XELOGI("DLC AUDIT: Attempting to open archive: {}",
+           xe::path_to_utf8(host_path_));
+  }
+
   if (is_read_only() && (desired_access & (FileAccess::kFileWriteData |
                                            FileAccess::kFileAppendData))) {
-    XELOGE("Attempting to open file for write access on read-only device");
+    if (is_dlc_archive) {
+      XELOGE("DLC AUDIT: Archive open denied: read-only device");
+    }
     return X_STATUS_ACCESS_DENIED;
   }
+
   auto file_handle =
       xe::filesystem::FileHandle::OpenExisting(host_path_, desired_access);
+
   if (!file_handle) {
-    // TODO(benvanik): pick correct response.
+    if (is_dlc_archive) {
+      XELOGE("DLC AUDIT: Archive open FAILED");
+    }
     return X_STATUS_NO_SUCH_FILE;
   }
+
   *out_file = new HostPathFile(desired_access, this, std::move(file_handle));
+
+  if (is_dlc_archive) {
+    XELOGI("DLC AUDIT: Archive opened SUCCESSFULLY");
+  }
+
   return X_STATUS_SUCCESS;
 }
 
