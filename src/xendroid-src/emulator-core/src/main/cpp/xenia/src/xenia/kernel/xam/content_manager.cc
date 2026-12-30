@@ -60,9 +60,12 @@ ContentPackage::~ContentPackage() {
 
 void ContentPackage::LoadPackageLicenseMask(
     const std::filesystem::path header_path) {
+  XELOGI("DLC AUDIT: Reading header: {}",
+       xe::path_to_utf8(header_path));
   auto header = vfs::XContentContainerDevice::ReadContainerHeader(header_path);
 
   if (header && header->content_header.is_magic_valid()) {
+    XELOGI("DLC AUDIT: Full header parsed successfully");
     uint32_t final_license = 0;
 
     for (uint8_t i = 0; i < vfs::license_count; i++) {
@@ -70,6 +73,8 @@ void ContentPackage::LoadPackageLicenseMask(
     }
 
     license_ = final_license;
+    XELOGI("DLC AUDIT: Full header license mask: {:08X}",
+       static_cast<uint32_t>(license_));
     return;
   }
 
@@ -92,6 +97,8 @@ void ContentPackage::LoadPackageLicenseMask(
 
   fseek(file, sizeof(XCONTENT_AGGREGATE_DATA), SEEK_SET);
   fread(&license_, 1, sizeof(license_), file);
+  XELOGI("DLC AUDIT: Legacy license mask: {:08X}",
+       static_cast<uint32_t>(license_));
   fclose(file);
 }
 ContentManager::ContentManager(KernelState* kernel_state,
