@@ -8,6 +8,8 @@
  */
 
 #include "xenia/vfs/devices/host_path_file.h"
+#include "xenia/base/logging.h"
+#include "xenia/base/utf8.h"
 
 #include "xenia/vfs/devices/host_path_entry.h"
 
@@ -30,6 +32,7 @@ HostPathFile::~HostPathFile() {
 
 void HostPathFile::Destroy() { delete this; }
 
+
 X_STATUS HostPathFile::ReadSync(std::span<uint8_t> buffer, size_t byte_offset,
                                 size_t* out_bytes_read) {
   if (!(file_access_ &
@@ -37,13 +40,29 @@ X_STATUS HostPathFile::ReadSync(std::span<uint8_t> buffer, size_t byte_offset,
     return X_STATUS_ACCESS_DENIED;
   }
 
-  if (file_handle_->Read(byte_offset, buffer.data(), buffer.size(),
-                         out_bytes_read)) {
-    return X_STATUS_SUCCESS;
-  } else {
-    return X_STATUS_END_OF_FILE;
+  auto* host_entry = static_cast<HostPathEntry*>(entry_);
+  const bool is_dlc_archive =
+      xe::utf8::equal_case(
+          xe::path_to_utf8(host_entry->host_path().filename()),
+          "dlc_main.big");
+
+  if (is_dlc_archive) {
+    XELOGI("DLC AUDIT: Archive READ attempt: offset={}, requested={}",
+           byte_offset, buffer.size());
   }
+
+  const bool read_success =
+      file_handle_->Read(byte_offset, buffer.data(), buffer.size(),
+                         out_bytes_read);
+
+  if (is_dlc_archive) {
+    XELOGI("DLC AUDIT: Archive READ result: success={}, bytes_read={}",
+           read_success, out_bytes_read ? *out_bytes_read : 0);
+  }
+
+  return read_success ? X_STATUS_SUCCESS : X_STATUS_END_OF_FILE;
 }
+
 
 X_STATUS HostPathFile::WriteSync(std::span<const uint8_t> buffer,
                                  size_t byte_offset,
