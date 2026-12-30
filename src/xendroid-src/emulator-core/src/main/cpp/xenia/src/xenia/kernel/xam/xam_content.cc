@@ -497,6 +497,12 @@ dword_result_t XamContentCreateInternal_entry(
     lpstring_t root_name, lpvoid_t content_data_ptr, dword_t flags,
     lpdword_t disposition_ptr, lpdword_t license_mask_ptr, dword_t cache_size,
     qword_t content_size, pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+      const auto& audit_data =
+      *content_data_ptr.as<XCONTENT_AGGREGATE_DATA*>();
+  XELOGI("DLC AUDIT: CreateInternal raw_first_byte={:02X}, filename='{}', type={:08X}",
+         static_cast<uint8_t>(audit_data.file_name_raw[0]),
+         audit_data.file_name(),
+         static_cast<uint32_t>(audit_data.content_type));
   if (!ValidFileName(*content_data_ptr.as<XCONTENT_AGGREGATE_DATA*>())) {
     return X_ERROR_INVALID_PARAMETER;
   }
