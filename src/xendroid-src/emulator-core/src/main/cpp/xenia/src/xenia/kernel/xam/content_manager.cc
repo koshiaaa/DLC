@@ -464,7 +464,7 @@ XELOGI("DLC AUDIT: Package license: {:08X}, configured mask: {:08X}",
   XELOGI("DLC AUDIT: spa.bin processing result: {}", spa_result);
 } else {
   XELOGW("DLC AUDIT: spa.bin NOT FOUND for {}", data.file_name());
-}}
+}
   }
 
   open_packages_.insert(
