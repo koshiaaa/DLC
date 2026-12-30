@@ -443,6 +443,11 @@ X_RESULT ContentManager::OpenContent(const std::string_view root_name,
       data.file_name(), xuid, kernel_state_->title_id(), data.content_type));
 
   content_license = package->GetPackageLicense();
+  XELOGI("DLC AUDIT: Opened package: {}, XUID: {:016X}",
+       data.file_name(), xuid);
+
+XELOGI("DLC AUDIT: Package license: {:08X}, configured mask: {:08X}",
+       content_license, static_cast<uint32_t>(cvars::license_mask));
   if (static_cast<uint32_t>(cvars::license_mask) > 1) {
     content_license |= cvars::license_mask;
   }
@@ -452,8 +457,14 @@ X_RESULT ContentManager::OpenContent(const std::string_view root_name,
     std::string spa_path = fmt::format("{}:\\{}", root_name, kSpaFilename);
     auto spa_update = kernel_state_->file_system()->ResolvePath(spa_path);
     if (spa_update) {
-      UpdateSpaData(spa_update);
-    }
+  XELOGI("DLC AUDIT: spa.bin found, size: {}", spa_update->size());
+
+  const bool spa_result = UpdateSpaData(spa_update);
+
+  XELOGI("DLC AUDIT: spa.bin processing result: {}", spa_result);
+} else {
+  XELOGW("DLC AUDIT: spa.bin NOT FOUND for {}", data.file_name());
+}}
   }
 
   open_packages_.insert(
