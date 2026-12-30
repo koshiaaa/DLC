@@ -468,6 +468,11 @@ dword_result_t XamContentCreateEx_entry(
     dword_t flags, lpdword_t disposition_ptr, lpdword_t license_mask_ptr,
     dword_t cache_size, qword_t content_size,
     pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+    const auto& audit_data = *content_data_ptr.as<XCONTENT_DATA*>();
+XELOGI("DLC AUDIT: CreateEx raw_first_byte={:02X}, filename='{}', type={:08X}",
+       static_cast<uint8_t>(audit_data.file_name_raw[0]),
+       audit_data.file_name(),
+       static_cast<uint32_t>(audit_data.content_type));
   if (!ValidFileName(*content_data_ptr.as<XCONTENT_DATA*>())) {
     return X_ERROR_INVALID_PARAMETER;
   }
